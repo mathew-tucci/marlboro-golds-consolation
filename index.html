@@ -14,10 +14,10 @@
         <div>
           <div class="brand-title-row">
             <h1 id="league-name">Marlboro Golds</h1>
-            <span class="season-pill" id="season-pill">2026 Consolation Bracket</span>
+            <span class="season-pill" id="season-pill">2026 Postseason Tracker</span>
           </div>
           <p class="brand-subtitle">
-            Weeks 15–17 · Losers Advance · Round 2 Reseeds (Highest Remaining vs Lowest Remaining) · League <code id="league-id-code">1312144442206982144</code>
+            Playoffs (Wks 14–17 · 2-Wk Rounds) &amp; Consolation Bracket (Wks 15–17 · Reseeded Rd 2) · League <code id="league-id-code">1312144442206982144</code>
           </p>
         </div>
       </div>
@@ -54,7 +54,54 @@
     <div class="error-banner hidden" id="error-banner"></div>
 
     <main class="main-content">
-      <section class="bracket-section">
+      <div class="view-tabs" role="tablist" aria-label="Bracket view">
+        <button class="view-tab active" data-view="all" type="button">All Brackets</button>
+        <button class="view-tab" data-view="consolation" type="button">Consolation (Wks 15–17)</button>
+        <button class="view-tab" data-view="playoffs" type="button">Championship Playoffs (Wks 14–17)</button>
+      </div>
+
+      <section class="playoffs-section" id="section-playoffs">
+        <div class="bracket-section-title">
+          <div>
+            <h2>Championship Playoffs</h2>
+            <p class="section-sub">4-team bracket · 2-week aggregate rounds (Semifinals: Wks 14–15 · Finals: Wks 16–17) · Higher 2-week total advances.</p>
+          </div>
+        </div>
+
+        <div class="playoffs-grid">
+          <div class="round-col">
+            <div class="round-header">
+              <div>
+                <span class="round-kicker">PLAYOFF SEMIFINALS · 2-WEEK AGGREGATE</span>
+                <h2>Weeks 14 &amp; 15</h2>
+              </div>
+              <span class="week-badge" id="badge-po-r1">IN PROGRESS</span>
+            </div>
+            <p class="round-note">Week 14 scores are <strong class="txt-safe">FINAL</strong>. Week 15 decides who advances to the Championship.</p>
+            <div class="matchups-stack" id="po-r1-matchups"></div>
+          </div>
+
+          <div class="round-col">
+            <div class="round-header">
+              <div>
+                <span class="round-kicker">CHAMPIONSHIP &amp; 3RD PLACE · 2-WEEK AGGREGATE</span>
+                <h2>Weeks 16 &amp; 17</h2>
+              </div>
+              <span class="week-badge" id="badge-po-r2">UPCOMING</span>
+            </div>
+            <p class="round-note">Winners meet for the <strong class="txt-gold">Championship</strong>; losers play for 3rd place.</p>
+            <div class="matchups-stack" id="po-r2-matchups"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="bracket-section" id="section-consolation">
+        <div class="bracket-section-title">
+          <div>
+            <h2>Consolation Bracket (Toilet Bowl)</h2>
+            <p class="section-sub">6-team bracket · Weeks 15–17 · Losers advance; Round 2 reseeds highest remaining seed vs lowest remaining (#6).</p>
+          </div>
+        </div>
         <div class="bracket-grid" id="bracket-grid">
           <!-- Round 1: Week 15 -->
           <div class="round-col" id="col-r1">
@@ -118,7 +165,7 @@
         </div>
       </section>
 
-      <section class="standings-section">
+      <section class="standings-section" id="section-standings">
         <div class="section-head">
           <div>
             <h3>Consolation Seeding &amp; Weekly Scores</h3>

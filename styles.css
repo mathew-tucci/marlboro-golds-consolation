@@ -297,6 +297,93 @@ body {
   font-size: 13px;
 }
 
+/* View Tabs & Section Headers */
+.view-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 4px;
+  margin-bottom: 18px;
+}
+
+.view-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 650;
+  padding: 7px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.view-tab:hover {
+  color: var(--text);
+}
+
+.view-tab.active {
+  background: var(--bg-card-hover);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.bracket-section-title {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.bracket-section-title h2 {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.2px;
+}
+
+.playoffs-section {
+  margin-bottom: 28px;
+}
+
+.playoffs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .playoffs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.txt-gold {
+  color: #fbbf24;
+}
+
+.matchup-card.champ-bowl {
+  border-color: var(--warn-border);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.16), 0 10px 26px rgba(245, 158, 11, 0.1);
+}
+
+.outcome-tag.champ {
+  background: var(--warn-bg);
+  color: #fbbf24;
+  border: 1px solid var(--warn-border);
+}
+
+.leg-breakdown {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Bracket Grid */
 .bracket-grid {
   display: grid;

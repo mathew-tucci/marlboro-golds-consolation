@@ -1,6 +1,14 @@
 (() => {
   const LEAGUE_ID = "1312144442206982144";
-  const WEEKS = [15, 16, 17];
+  const WEEKS = [14, 15, 16, 17];
+  const PROJ_WEEKS = [15, 16, 17];
+
+  const PLAYOFF_SEEDS = [
+    { seed: 1, rosterId: 4, fallbackName: "Team Dock Cigs" },
+    { seed: 2, rosterId: 7, fallbackName: "White Bowers" },
+    { seed: 3, rosterId: 8, fallbackName: "Bills Big Natties" },
+    { seed: 4, rosterId: 10, fallbackName: "Club Tackle Connoisseurs" },
+  ];
 
   const CONSOLATION_SEEDS = [
     { seed: 1, rosterId: 6, fallbackName: "spiritsfromomart" },
@@ -11,6 +19,8 @@
     { seed: 6, rosterId: 9, fallbackName: "KroKroPuffs" },
   ];
 
+  const ALL_SEEDS = [...PLAYOFF_SEEDS, ...CONSOLATION_SEEDS];
+
   const ESPN_TO_SLEEPER_TEAM = {
     WSH: "WAS",
     JAC: "JAX",
@@ -19,7 +29,7 @@
 
   const STARTER_SLOTS_DEFAULT = ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX", "DEF"];
   const AUTO_REFRESH_MS = 30000;
-  const PROJ_CACHE_MS = 10 * 60 * 1000; // 10 min
+  const PROJ_CACHE_MS = 10 * 60 * 1000;
 
   const state = {
     liveData: null,
@@ -27,12 +37,17 @@
     projCache: { ts: 0, season: null, data: {} },
     teamsByRoster: {},
     mode: "live", // "live" | "sim"
+    view: "all", // "all" | "consolation" | "playoffs"
     simWinners: {
       r1m1: null,
       r1m2: null,
       r2m1: null,
       r2m2: null,
       r3m1: null,
+      po_r1m1: null,
+      po_r1m2: null,
+      po_r2m1: null,
+      po_r2m2: null,
     },
     refreshTimer: null,
   };
@@ -112,7 +127,7 @@
     const posQ = ["QB", "RB", "WR", "TE", "K", "DEF"].map((p) => `position[]=${p}`).join("&");
     const out = {};
     await Promise.all(
-      WEEKS.map(async (w) => {
+      PROJ_WEEKS.map(async (w) => {
         try {
           const rows = await fetchJson(
             `https://api.sleeper.com/projections/nfl/${season}/${w}?season_type=regular&${posQ}`
@@ -180,7 +195,7 @@
         }
       }
     } catch (_) {
-      // Non-fatal fallback
+      // Non-fatal
     }
     return states;
   }
@@ -199,7 +214,7 @@
 
   function buildWeekProjections(matchupsByWeek, projByWeek, scoring, nflWeek, lastScoredLeg, seasonType, espnStates) {
     const out = {};
-    for (const w of WEEKS) {
+    for (const w of PROJ_WEEKS) {
       const wStr = String(w);
       const wMatchups = matchupsByWeek[wStr] || [];
       const wProj = projByWeek[wStr] || {};
@@ -277,7 +292,7 @@
     for (const r of data.rosters || []) rostersById[r.roster_id] = r;
 
     const map = {};
-    for (const cfg of CONSOLATION_SEEDS) {
+    for (const cfg of ALL_SEEDS) {
       const r = rostersById[cfg.rosterId] || {};
       const u = usersById[r.owner_id] || {};
       const s = r.settings || {};
@@ -324,7 +339,7 @@
     const lastScored = Number(leagueSettings.last_scored_leg || 0);
     const seasonType = nfl.season_type || "regular";
 
-    const scores = CONSOLATION_SEEDS.map((c) => getScore(week, c.rosterId));
+    const scores = ALL_SEEDS.map((c) => getScore(week, c.rosterId));
     const hasAnyScore = scores.some((v) => v > 0);
 
     if (seasonType === "post" || currentWeek > week || (week <= lastScored && hasAnyScore)) {
@@ -336,36 +351,35 @@
     return "upcoming";
   }
 
-  function computeWinProb(week, teamA, teamB, weekStatus, scoreA, scoreB) {
-    if (!teamA || !teamB) return null;
-
-    const projA = getProjInfo(week, teamA.rosterId);
-    const projB = getProjInfo(week, teamB.rosterId);
-    const liveProjA = projA ? Number(projA.live_total) : scoreA;
-    const liveProjB = projB ? Number(projB.live_total) : scoreB;
-    const remVar = (projA ? Number(projA.rem_var) : 0) + (projB ? Number(projB.rem_var) : 0);
-
-    if (weekStatus === "final" || remVar <= 0.01) {
-      const a = weekStatus === "final" ? scoreA : liveProjA;
-      const b = weekStatus === "final" ? scoreB : liveProjB;
+  function probFromTotals(liveProjA, liveProjB, remVar, isFinal, scoreA, scoreB) {
+    if (isFinal || remVar <= 0.01) {
+      const a = isFinal ? scoreA : liveProjA;
+      const b = isFinal ? scoreB : liveProjB;
       if (a > b) return { probA: 100, probB: 0, liveProjA, liveProjB };
       if (b > a) return { probA: 0, probB: 100, liveProjA, liveProjB };
       return { probA: 50, probB: 50, liveProjA, liveProjB };
     }
-
     const z = (liveProjA - liveProjB) / Math.sqrt(remVar);
     let pA = Math.round(normalCdf(z) * 100);
     pA = Math.max(1, Math.min(99, pA));
     return { probA: pA, probB: 100 - pA, liveProjA, liveProjB };
   }
 
+  // --- Single-Week Matchup Evaluation (Consolation) ---
   function evaluateMatchup(matchKey, week, teamA, teamB) {
     const weekStatus = getWeekStatus(week);
     const scoreA = teamA ? getScore(week, teamA.rosterId) : null;
     const scoreB = teamB ? getScore(week, teamB.rosterId) : null;
     const projA = teamA ? getProjInfo(week, teamA.rosterId) : null;
     const projB = teamB ? getProjInfo(week, teamB.rosterId) : null;
-    const winProb = computeWinProb(week, teamA, teamB, weekStatus, scoreA, scoreB);
+
+    let winProb = null;
+    if (teamA && teamB) {
+      const liveProjA = projA ? Number(projA.live_total) : scoreA;
+      const liveProjB = projB ? Number(projB.live_total) : scoreB;
+      const remVar = (projA ? Number(projA.rem_var) : 0) + (projB ? Number(projB.rem_var) : 0);
+      winProb = probFromTotals(liveProjA, liveProjB, remVar, weekStatus === "final", scoreA, scoreB);
+    }
 
     let winner = null;
     let loser = null;
@@ -402,12 +416,10 @@
         winner = teamA.seed < teamB.seed ? teamA : teamB;
         loser = teamA.seed < teamB.seed ? teamB : teamA;
       }
-    } else if (weekStatus === "live" && winProb) {
-      if (winProb.liveProjA !== winProb.liveProjB) {
-        winner = winProb.liveProjA > winProb.liveProjB ? teamA : teamB;
-        loser = winProb.liveProjA > winProb.liveProjB ? teamB : teamA;
-        isProjected = true;
-      }
+    } else if (weekStatus === "live" && winProb && winProb.liveProjA !== winProb.liveProjB) {
+      winner = winProb.liveProjA > winProb.liveProjB ? teamA : teamB;
+      loser = winProb.liveProjA > winProb.liveProjB ? teamB : teamA;
+      isProjected = true;
     }
 
     return {
@@ -415,6 +427,120 @@
       projA, projB, winProb,
       winner, loser, status, isProjected,
     };
+  }
+
+  // --- Two-Week Aggregate Matchup Evaluation (Playoffs) ---
+  function evaluateTwoWeekMatchup(matchKey, week1, week2, teamA, teamB) {
+    const st1 = getWeekStatus(week1);
+    const st2 = getWeekStatus(week2);
+    const isFinal = st1 === "final" && st2 === "final";
+    const isLive = !isFinal && (st1 === "final" || st1 === "live" || st2 === "live");
+    const status = isFinal ? "final" : isLive ? "live" : "upcoming";
+
+    function teamAgg(team) {
+      if (!team) return null;
+      const s1 = getScore(week1, team.rosterId);
+      const s2 = getScore(week2, team.rosterId);
+      const p1 = getProjInfo(week1, team.rosterId);
+      const p2 = getProjInfo(week2, team.rosterId);
+      const live1 = st1 === "final" ? s1 : (p1 ? Number(p1.live_total) : s1);
+      const live2 = st2 === "final" ? s2 : (p2 ? Number(p2.live_total) : s2);
+      const var1 = st1 === "final" ? 0 : (p1 ? Number(p1.rem_var) : 0);
+      const var2 = st2 === "final" ? 0 : (p2 ? Number(p2.rem_var) : 0);
+      return {
+        s1,
+        s2,
+        total: Math.round((s1 + s2) * 100) / 100,
+        live_total: Math.round((live1 + live2) * 100) / 100,
+        rem_var: Math.round((var1 + var2) * 100) / 100,
+      };
+    }
+
+    const aggA = teamAgg(teamA);
+    const aggB = teamAgg(teamB);
+    const winProb =
+      teamA && teamB
+        ? probFromTotals(
+            aggA.live_total,
+            aggB.live_total,
+            aggA.rem_var + aggB.rem_var,
+            isFinal,
+            aggA.total,
+            aggB.total
+          )
+        : null;
+
+    let winner = null;
+    let loser = null;
+    let isProjected = false;
+
+    if (!teamA || !teamB) {
+      return {
+        matchKey, week1, week2, activeWeek: st1 === "final" ? week2 : week1,
+        teamA, teamB, aggA, aggB, winProb,
+        winner: null, loser: null, status: "upcoming", isProjected: false,
+      };
+    }
+
+    const simPick = state.mode === "sim" ? state.simWinners[matchKey] : null;
+    if (simPick && (simPick === teamA.rosterId || simPick === teamB.rosterId)) {
+      winner = simPick === teamA.rosterId ? teamA : teamB;
+      loser = simPick === teamA.rosterId ? teamB : teamA;
+      return {
+        matchKey, week1, week2, activeWeek: st1 === "final" ? week2 : week1,
+        teamA, teamB, aggA, aggB, winProb,
+        winner, loser, status: "sim", isProjected: true,
+      };
+    }
+
+    if (isFinal) {
+      if (aggA.total > aggB.total) {
+        winner = teamA;
+        loser = teamB;
+      } else if (aggB.total > aggA.total) {
+        winner = teamB;
+        loser = teamA;
+      } else {
+        winner = teamA.seed < teamB.seed ? teamA : teamB;
+        loser = teamA.seed < teamB.seed ? teamB : teamA;
+      }
+    } else if (isLive && winProb && winProb.liveProjA !== winProb.liveProjB) {
+      // Only project into Round 2 once Week 15 has started OR in sim mode; before W15 starts, keep Round 2 as TBD
+      if (st2 === "live") {
+        winner = winProb.liveProjA > winProb.liveProjB ? teamA : teamB;
+        loser = winProb.liveProjA > winProb.liveProjB ? teamB : teamA;
+        isProjected = true;
+      }
+    }
+
+    return {
+      matchKey, week1, week2, activeWeek: st1 === "final" ? week2 : week1,
+      teamA, teamB, aggA, aggB, winProb,
+      winner, loser, status, isProjected,
+    };
+  }
+
+  function computePlayoffs() {
+    const T = state.teamsByRoster;
+    const p1 = T[4];  // Team Dock Cigs
+    const p2 = T[7];  // White Bowers
+    const p3 = T[8];  // Bills Big Natties
+    const p4 = T[10]; // Club Tackle Connoisseurs
+
+    const r1m1 = evaluateTwoWeekMatchup("po_r1m1", 14, 15, p1, p4);
+    const r1m2 = evaluateTwoWeekMatchup("po_r1m2", 14, 15, p2, p3);
+
+    const r2m1 = evaluateTwoWeekMatchup("po_r2m1", 16, 17, r1m1.winner, r1m2.winner);
+    r2m1.placeholderA = "Winner of SF 1 (#1 vs #4)";
+    r2m1.placeholderB = "Winner of SF 2 (#2 vs #3)";
+    r2m1.isProjectedPairing = Boolean((r1m1.isProjected || r1m2.isProjected) && (r1m1.winner || r1m2.winner));
+
+    const r2m2 = evaluateTwoWeekMatchup("po_r2m2", 16, 17, r1m1.loser, r1m2.loser);
+    r2m2.placeholderA = "Loser of SF 1 (#1 vs #4)";
+    r2m2.placeholderB = "Loser of SF 2 (#2 vs #3)";
+    r2m2.isProjectedPairing = Boolean((r1m1.isProjected || r1m2.isProjected) && (r1m1.loser || r1m2.loser));
+
+    return { r1m1, r1m2, r2m1, r2m2 };
   }
 
   function computeBracket() {
@@ -489,6 +615,146 @@
     }
   }
 
+  function renderPlayoffBadge(elId, week1, week2, hasSim) {
+    const el = document.getElementById(elId);
+    const st1 = getWeekStatus(week1);
+    const st2 = getWeekStatus(week2);
+    el.className = "week-badge";
+    if (hasSim) {
+      el.classList.add("sim");
+      el.textContent = "SIMULATED";
+    } else if (st1 === "final" && st2 === "final") {
+      el.classList.add("final");
+      el.textContent = "FINAL";
+    } else if (st1 === "live" || st2 === "live") {
+      el.classList.add("live");
+      el.textContent = "LIVE";
+    } else if (st1 === "final") {
+      el.classList.add("sim");
+      el.textContent = `LEG 1 FINAL · WK ${week2} NEXT`;
+    } else {
+      el.textContent = "UPCOMING";
+    }
+  }
+
+  function renderWinProbStrip(teamA, teamB, winProb, centerLabel) {
+    if (!teamA || !teamB || !winProb) return "";
+    const { probA, probB } = winProb;
+    const favA = probA >= probB;
+    return `
+      <div class="winprob-strip">
+        <div class="winprob-labels">
+          <span class="winprob-side ${favA ? "fav" : "dog"}">#${teamA.seed} ${probA}%</span>
+          <span class="winprob-center">${esc(centerLabel)}</span>
+          <span class="winprob-side ${!favA ? "fav" : "dog"}">${probB}% #${teamB.seed}</span>
+        </div>
+        <div class="winprob-track">
+          <div class="winprob-fill-a" style="width: ${probA}%"></div>
+          <div class="winprob-fill-b" style="width: ${probB}%"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPlayoffTeamRow(match, team, agg, placeholder, opts = {}) {
+    const isChamp = Boolean(opts.isChamp);
+    const isThird = Boolean(opts.isThird);
+    const isWinner = team && match.winner && match.winner.rosterId === team.rosterId;
+    const isLoser = team && match.loser && match.loser.rosterId === team.rosterId;
+    const canSim = state.mode === "sim" && team && match.teamA && match.teamB;
+
+    const classes = ["team-row"];
+    if (canSim) classes.push("sim-clickable");
+    if (isWinner) classes.push("is-winner");
+    if (isLoser) classes.push("is-loser");
+
+    let tagHtml = "";
+    if (isWinner) {
+      if (isChamp) {
+        tagHtml = `<span class="outcome-tag champ">${match.isProjected ? "SIM CHAMP" : "CHAMPION"}</span>`;
+      } else if (isThird) {
+        tagHtml = `<span class="outcome-tag safe">${match.isProjected ? "SIM 3RD" : "3RD PLACE"}</span>`;
+      } else {
+        tagHtml = `<span class="outcome-tag safe">${match.isProjected ? (match.status === "sim" ? "SIM FINAL" : "PROJ ADV") : "ADVANCES"}</span>`;
+      }
+    } else if (isLoser && !isChamp && !isThird) {
+      tagHtml = `<span class="outcome-tag advance">${match.isProjected ? "3RD GAME" : "3RD GAME"}</span>`;
+    }
+
+    const dataAttrs = canSim
+      ? `data-sim-match="${esc(match.matchKey)}" data-sim-winner="${team.rosterId}" title="Click to simulate ${esc(team.name)} winning"`
+      : "";
+
+    if (!team) {
+      return `
+        <div class="${classes.join(" ")}">
+          <div class="seed-chip tbd">?</div>
+          <div class="avatar">?</div>
+          <div class="team-info">
+            <div class="team-name-line"><span class="team-name tbd">${esc(placeholder || "TBD")}</span></div>
+            <div class="team-sub">Awaiting Semifinals (Wks 14–15)</div>
+          </div>
+          <div class="score-cell"><span class="score-val muted">—</span></div>
+        </div>
+      `;
+    }
+
+    const scoreClass = agg.total === 0 && match.status === "upcoming"
+      ? "score-val muted"
+      : isWinner ? "score-val win" : isLoser ? "score-val lose" : "score-val";
+
+    const projDisplay = match.status !== "final"
+      ? `<span class="score-proj">Proj ${fmtPts(agg.live_total)}</span>`
+      : "";
+
+    return `
+      <div class="${classes.join(" ")}" ${dataAttrs}>
+        <div class="seed-chip">#${team.seed}</div>
+        ${avatarHtml(team)}
+        <div class="team-info">
+          <div class="team-name-line">
+            <span class="team-name" title="${esc(team.name)}">${esc(team.name)}</span>
+            ${tagHtml}
+          </div>
+          <div class="team-sub">${team.wins}-${team.losses} · ${team.pf.toFixed(1)} PF</div>
+          <div class="leg-breakdown">W${match.week1}: ${fmtPts(agg.s1)} · W${match.week2}: ${fmtPts(agg.s2)}</div>
+        </div>
+        <div class="score-cell">
+          <span class="${scoreClass}">${fmtPts(agg.total)}</span>
+          ${projDisplay}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPlayoffCard(match, title, opts = {}) {
+    const isChamp = Boolean(opts.isChamp);
+    const canOpenBox = Boolean(match.teamA || match.teamB);
+    const projBadge = match.isProjectedPairing
+      ? `<span class="proj-pill">${state.mode === "sim" ? "SIMULATED" : "LIVE PROJ"}</span>`
+      : "";
+    const boxBtn = canOpenBox
+      ? `<button class="boxscore-btn" type="button" data-open-box="${esc(match.matchKey)}">Wk ${match.activeWeek} Lineups →</button>`
+      : "";
+
+    const probLabel = isChamp ? "Win % (Title)" : opts.isThird ? "Win % (3rd)" : "Win % (Advance)";
+
+    return `
+      <div class="matchup-card ${isChamp ? "champ-bowl" : ""}">
+        <div class="matchup-meta">
+          <span>${esc(title)}</span>
+          <div class="matchup-meta-right">
+            ${projBadge}
+            ${boxBtn}
+          </div>
+        </div>
+        ${renderPlayoffTeamRow(match, match.teamA, match.aggA, match.placeholderA, opts)}
+        ${renderPlayoffTeamRow(match, match.teamB, match.aggB, match.placeholderB, opts)}
+        ${renderWinProbStrip(match.teamA, match.teamB, match.winProb, probLabel)}
+      </div>
+    `;
+  }
+
   function renderTeamRow(match, team, score, projInfo, placeholder, isFinalBowl) {
     const isWinner = team && match.winner && match.winner.rosterId === team.rosterId;
     const isLoser = team && match.loser && match.loser.rosterId === team.rosterId;
@@ -561,25 +827,6 @@
     `;
   }
 
-  function renderWinProbStrip(match) {
-    if (!match.teamA || !match.teamB || !match.winProb) return "";
-    const { probA, probB } = match.winProb;
-    const favA = probA >= probB;
-    return `
-      <div class="winprob-strip" title="Win probability to escape SAFE based on Sleeper projections and live game progress">
-        <div class="winprob-labels">
-          <span class="winprob-side ${favA ? "fav" : "dog"}">#${match.teamA.seed} ${probA}%</span>
-          <span class="winprob-center">Win % (Escape)</span>
-          <span class="winprob-side ${!favA ? "fav" : "dog"}">${probB}% #${match.teamB.seed}</span>
-        </div>
-        <div class="winprob-track">
-          <div class="winprob-fill-a" style="width: ${probA}%"></div>
-          <div class="winprob-fill-b" style="width: ${probB}%"></div>
-        </div>
-      </div>
-    `;
-  }
-
   function renderMatchupCard(match, title, opts = {}) {
     const isFinalBowl = Boolean(opts.isFinalBowl);
     const canOpenBox = Boolean(match.teamA || match.teamB);
@@ -602,7 +849,7 @@
         </div>
         ${renderTeamRow(match, match.teamA, match.scoreA, match.projA, match.placeholderA, isFinalBowl)}
         ${renderTeamRow(match, match.teamB, match.scoreB, match.projB, match.placeholderB, isFinalBowl)}
-        ${renderWinProbStrip(match)}
+        ${renderWinProbStrip(match.teamA, match.teamB, match.winProb, "Win % (Escape)")}
       </div>
     `;
   }
@@ -667,6 +914,17 @@
     return `${fmtPts(pts)}<span class="table-proj">Proj ${fmtPts(proj.live_total)}</span>`;
   }
 
+  function applyViewVisibility() {
+    const showPo = state.view === "all" || state.view === "playoffs";
+    const showCon = state.view === "all" || state.view === "consolation";
+    document.getElementById("section-playoffs").classList.toggle("hidden", !showPo);
+    document.getElementById("section-consolation").classList.toggle("hidden", !showCon);
+    document.getElementById("section-standings").classList.toggle("hidden", !showCon);
+    document.querySelectorAll(".view-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-view") === state.view);
+    });
+  }
+
   function renderAll() {
     if (!state.liveData) return;
 
@@ -674,11 +932,28 @@
     const nfl = state.liveData.nfl_state || {};
 
     document.getElementById("league-name").textContent = league.name || "Sleeper League";
-    document.getElementById("season-pill").textContent = `${league.season || "2026"} Consolation Bracket`;
+    document.getElementById("season-pill").textContent = `${league.season || "2026"} Postseason Tracker`;
 
+    const playoffs = computePlayoffs();
     const bracket = computeBracket();
-    state._lastBracket = bracket;
 
+    // Render Playoffs
+    const poR1Sim = state.mode === "sim" && Boolean(state.simWinners.po_r1m1 || state.simWinners.po_r1m2);
+    const poR2Sim = state.mode === "sim" && Boolean(state.simWinners.po_r2m1 || state.simWinners.po_r2m2);
+    renderPlayoffBadge("badge-po-r1", 14, 15, poR1Sim);
+    renderPlayoffBadge("badge-po-r2", 16, 17, poR2Sim);
+
+    document.getElementById("po-r1-matchups").innerHTML = [
+      renderPlayoffCard(playoffs.r1m1, "Semifinal 1 · #1 vs #4"),
+      renderPlayoffCard(playoffs.r1m2, "Semifinal 2 · #2 vs #3"),
+    ].join("");
+
+    document.getElementById("po-r2-matchups").innerHTML = [
+      renderPlayoffCard(playoffs.r2m1, "Championship Final · 1st Place", { isChamp: true }),
+      renderPlayoffCard(playoffs.r2m2, "3rd Place Matchup", { isThird: true }),
+    ].join("");
+
+    // Render Consolation
     const w15Sim = state.mode === "sim" && Boolean(state.simWinners.r1m1 || state.simWinners.r1m2);
     const w16Sim = state.mode === "sim" && Boolean(state.simWinners.r2m1 || state.simWinners.r2m2);
     const w17Sim = state.mode === "sim" && Boolean(state.simWinners.r3m1);
@@ -775,36 +1050,41 @@
     document.getElementById("updated-meta").textContent =
       `Last synced with Sleeper: ${fetched.toLocaleTimeString()}`;
 
-    bindBracketEvents(bracket);
+    applyViewVisibility();
+    bindBracketEvents(bracket, playoffs);
   }
 
-  function bindBracketEvents(bracket) {
+  function bindBracketEvents(bracket, playoffs) {
     document.querySelectorAll("[data-sim-match]").forEach((row) => {
       row.addEventListener("click", () => {
         const key = row.getAttribute("data-sim-match");
         const winnerId = Number(row.getAttribute("data-sim-winner"));
-        if (state.simWinners[key] === winnerId) {
-          state.simWinners[key] = null;
-        } else {
-          state.simWinners[key] = winnerId;
-        }
+        state.simWinners[key] = state.simWinners[key] === winnerId ? null : winnerId;
+
         if (key === "r1m1" || key === "r1m2") {
           state.simWinners.r2m1 = null;
           state.simWinners.r2m2 = null;
           state.simWinners.r3m1 = null;
         } else if (key === "r2m1" || key === "r2m2") {
           state.simWinners.r3m1 = null;
+        } else if (key === "po_r1m1" || key === "po_r1m2") {
+          state.simWinners.po_r2m1 = null;
+          state.simWinners.po_r2m2 = null;
         }
         renderAll();
       });
     });
 
     const matchMap = {
-      r1m1: { match: bracket.r1m1, label: "Week 15 · Play-In 1" },
-      r1m2: { match: bracket.r1m2, label: "Week 15 · Play-In 2" },
-      r2m1: { match: bracket.r2m1, label: "Week 16 · Semifinal 1 (Reseeded)" },
-      r2m2: { match: bracket.r2m2, label: "Week 16 · Semifinal 2 (Reseeded)" },
-      r3m1: { match: bracket.r3m1, label: "Week 17 · Toilet Bowl Championship" },
+      r1m1: { match: bracket.r1m1, week: 15, label: "Week 15 · Consolation Play-In 1" },
+      r1m2: { match: bracket.r1m2, week: 15, label: "Week 15 · Consolation Play-In 2" },
+      r2m1: { match: bracket.r2m1, week: 16, label: "Week 16 · Consolation Semifinal 1 (Reseeded)" },
+      r2m2: { match: bracket.r2m2, week: 16, label: "Week 16 · Consolation Semifinal 2 (Reseeded)" },
+      r3m1: { match: bracket.r3m1, week: 17, label: "Week 17 · Toilet Bowl Championship" },
+      po_r1m1: { match: playoffs.r1m1, week: playoffs.r1m1.activeWeek, label: `Week ${playoffs.r1m1.activeWeek} · Playoff Semifinal 1` },
+      po_r1m2: { match: playoffs.r1m2, week: playoffs.r1m2.activeWeek, label: `Week ${playoffs.r1m2.activeWeek} · Playoff Semifinal 2` },
+      po_r2m1: { match: playoffs.r2m1, week: playoffs.r2m1.activeWeek, label: `Week ${playoffs.r2m1.activeWeek} · Championship Final` },
+      po_r2m2: { match: playoffs.r2m2, week: playoffs.r2m2.activeWeek, label: `Week ${playoffs.r2m2.activeWeek} · 3rd Place Matchup` },
     };
 
     document.querySelectorAll("[data-open-box]").forEach((btn) => {
@@ -812,7 +1092,7 @@
         e.stopPropagation();
         const key = btn.getAttribute("data-open-box");
         const info = matchMap[key];
-        if (info) openBoxScoreModal(info.match, info.label);
+        if (info) openBoxScoreModal(info.match, info.week, info.label);
       });
     });
   }
@@ -866,7 +1146,7 @@
     }).join("");
 
     const projTotalSub = projInfo
-      ? `<span class="table-proj">Proj ${fmtPts(projInfo.live_total)}${winPct !== null ? ` · ${winPct}%` : ""}</span>`
+      ? `<span class="table-proj">Wk ${week} Proj ${fmtPts(projInfo.live_total)}${winPct !== null ? ` · ${winPct}%` : ""}</span>`
       : "";
 
     return `
@@ -890,7 +1170,7 @@
     `;
   }
 
-  function openBoxScoreModal(match, label) {
+  function openBoxScoreModal(match, week, label) {
     document.getElementById("modal-kicker").textContent = label.toUpperCase();
     const nameA = match.teamA ? `#${match.teamA.seed} ${match.teamA.name}` : "TBD";
     const nameB = match.teamB ? `#${match.teamB.seed} ${match.teamB.name}` : "TBD";
@@ -901,8 +1181,8 @@
 
     document.getElementById("modal-body").innerHTML = `
       <div class="boxscore-grid">
-        ${renderLineupColumn(match.teamA, match.week, pctA)}
-        ${renderLineupColumn(match.teamB, match.week, pctB)}
+        ${renderLineupColumn(match.teamA, week, pctA)}
+        ${renderLineupColumn(match.teamB, week, pctB)}
       </div>
     `;
     document.getElementById("modal-backdrop").classList.remove("hidden");
@@ -930,11 +1210,12 @@
     const errEl = document.getElementById("error-banner");
     icon.classList.add("spin");
     try {
-      const [nflState, league, users, rosters, m15, m16, m17] = await Promise.all([
+      const [nflState, league, users, rosters, m14, m15, m16, m17] = await Promise.all([
         fetchJson("https://api.sleeper.app/v1/state/nfl"),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}`),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/users`),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/rosters`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/14`),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/15`),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/16`),
         fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/17`),
@@ -944,7 +1225,7 @@
       const nflWeek = Number(nflState.week || 15);
       const lastScoredLeg = Number((league.settings || {}).last_scored_leg || 0);
       const seasonType = nflState.season_type || "regular";
-      const matchups = { "15": m15, "16": m16, "17": m17 };
+      const matchups = { "14": m14, "15": m15, "16": m16, "17": m17 };
 
       const [projByWeek, espnStates] = await Promise.all([
         loadProjections(season, force),
@@ -993,7 +1274,10 @@
   }
 
   function resetSim() {
-    state.simWinners = { r1m1: null, r1m2: null, r2m1: null, r2m2: null, r3m1: null };
+    state.simWinners = {
+      r1m1: null, r1m2: null, r2m1: null, r2m2: null, r3m1: null,
+      po_r1m1: null, po_r1m2: null, po_r2m1: null, po_r2m2: null,
+    };
     renderAll();
   }
 
@@ -1003,13 +1287,26 @@
     document.getElementById("btn-mode-sim").addEventListener("click", () => setMode("sim"));
     document.getElementById("btn-sim-reset").addEventListener("click", resetSim);
 
+    document.querySelectorAll(".view-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.view = btn.getAttribute("data-view") || "all";
+        applyViewVisibility();
+      });
+    });
+
     document.getElementById("btn-sim-chalk").addEventListener("click", () => {
-      state.simWinners = { r1m1: 6, r1m2: 2, r2m1: 3, r2m2: 1, r3m1: 5 };
+      state.simWinners = {
+        r1m1: 6, r1m2: 2, r2m1: 3, r2m2: 1, r3m1: 5,
+        po_r1m1: 4, po_r1m2: 7, po_r2m1: 4, po_r2m2: 8,
+      };
       renderAll();
     });
 
     document.getElementById("btn-sim-upset").addEventListener("click", () => {
-      state.simWinners = { r1m1: 1, r1m2: 3, r2m1: 9, r2m2: 5, r3m1: 2 };
+      state.simWinners = {
+        r1m1: 1, r1m2: 3, r2m1: 9, r2m2: 5, r3m1: 2,
+        po_r1m1: 10, po_r1m2: 8, po_r2m1: 10, po_r2m2: 7,
+      };
       renderAll();
     });
 
