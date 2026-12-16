@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Consolation Bracket Tracker — Marlboro Golds</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">TB</div>
+        <div>
+          <div class="brand-title-row">
+            <h1 id="league-name">Marlboro Golds</h1>
+            <span class="season-pill" id="season-pill">2026 Consolation Bracket</span>
+          </div>
+          <p class="brand-subtitle">
+            Weeks 15–17 · Losers Advance · Round 2 Reseeds (Highest Remaining vs Lowest Remaining) · League <code id="league-id-code">1312144442206982144</code>
+          </p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="live-status" id="live-status">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">Connecting to Sleeper...</span>
+        </div>
+
+        <div class="mode-switch" role="group" aria-label="Tracker mode">
+          <button class="mode-btn active" id="btn-mode-live" type="button">Live</button>
+          <button class="mode-btn" id="btn-mode-sim" type="button">What-If Simulator</button>
+        </div>
+
+        <button class="btn-refresh" id="btn-refresh" type="button" title="Refresh Sleeper scores now">
+          <span class="refresh-icon" id="refresh-icon">↻</span> Refresh
+        </button>
+      </div>
+    </header>
+
+    <div class="sim-banner hidden" id="sim-banner">
+      <div class="sim-banner-left">
+        <strong>What-If Simulator Active</strong>
+        <span>Click any team in Round 1, Round 2, or Round 3 to simulate them <em>winning</em> (escaping) and see Round 2 reseed automatically.</span>
+      </div>
+      <div class="sim-banner-actions">
+        <button class="btn-ghost" id="btn-sim-chalk" type="button">Chalk (Higher Seeds Win)</button>
+        <button class="btn-ghost" id="btn-sim-upset" type="button">Upsets (Lower Seeds Win)</button>
+        <button class="btn-ghost danger" id="btn-sim-reset" type="button">Reset</button>
+      </div>
+    </div>
+
+    <div class="error-banner hidden" id="error-banner"></div>
+
+    <main class="main-content">
+      <section class="bracket-section">
+        <div class="bracket-grid" id="bracket-grid">
+          <!-- Round 1: Week 15 -->
+          <div class="round-col" id="col-r1">
+            <div class="round-header">
+              <div>
+                <span class="round-kicker">ROUND 1 · PLAY-IN</span>
+                <h2>Week 15</h2>
+              </div>
+              <span class="week-badge" id="badge-w15">UPCOMING</span>
+            </div>
+            <p class="round-note">Winners are <strong class="txt-safe">SAFE</strong>. Losers advance to Week 16.</p>
+
+            <div class="matchups-stack" id="r1-matchups"></div>
+
+            <div class="byes-box">
+              <div class="byes-header">
+                <span>ROUND 2 BYES (AWAITING W15 LOSERS)</span>
+                <span class="byes-sub">W15 Score</span>
+              </div>
+              <div id="r1-byes"></div>
+            </div>
+          </div>
+
+          <!-- Round 2: Week 16 -->
+          <div class="round-col" id="col-r2">
+            <div class="round-header">
+              <div>
+                <span class="round-kicker">ROUND 2 · SEMIFINALS (RESEEDED)</span>
+                <h2>Week 16</h2>
+              </div>
+              <span class="week-badge" id="badge-w16">UPCOMING</span>
+            </div>
+            <p class="round-note">Highest remaining seed plays <strong>#6 KroKroPuffs</strong>; middle two seeds meet.</p>
+
+            <div class="matchups-stack" id="r2-matchups"></div>
+
+            <div class="reseed-preview" id="reseed-preview"></div>
+          </div>
+
+          <!-- Round 3: Week 17 -->
+          <div class="round-col" id="col-r3">
+            <div class="round-header">
+              <div>
+                <span class="round-kicker">ROUND 3 · LAST PLACE FINAL</span>
+                <h2>Week 17</h2>
+              </div>
+              <span class="week-badge" id="badge-w17">UPCOMING</span>
+            </div>
+            <p class="round-note">Loser finishes <strong class="txt-danger">LAST PLACE (10th)</strong>.</p>
+
+            <div class="matchups-stack" id="r3-matchups"></div>
+
+            <div class="safe-box">
+              <div class="safe-header">
+                <span>SAFE / ESCAPED TOILET BOWL</span>
+                <span id="safe-count">0 / 5</span>
+              </div>
+              <div id="safe-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="standings-section">
+        <div class="section-head">
+          <div>
+            <h3>Consolation Seeding &amp; Weekly Scores</h3>
+            <p class="section-sub">Official consolation seed order (best to worst) with live Sleeper points across Weeks 15–17.</p>
+          </div>
+          <div class="updated-meta" id="updated-meta"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="seed-table">
+            <thead>
+              <tr>
+                <th>Seed</th>
+                <th>Team</th>
+                <th>Record</th>
+                <th>Reg PF</th>
+                <th class="num">Wk 15 (Proj)</th>
+                <th class="num">Wk 16 (Proj)</th>
+                <th class="num">Wk 17 (Proj)</th>
+                <th>Bracket Status</th>
+              </tr>
+            </thead>
+            <tbody id="seed-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>Projections scored with Marlboro Golds league settings via Sleeper · Live game clocks via ESPN</span>
+      <a href="https://app.devin.ai/sessions/8dff33daa3404693951b6c7aed7bc93b" target="_blank" rel="noopener">Request changes</a>
+    </footer>
+  </div>
+
+  <!-- Matchup Box Score Modal -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <span class="modal-kicker" id="modal-kicker">WEEK 15 · BOX SCORE</span>
+          <h3 id="modal-title">Matchup Lineups</h3>
+        </div>
+        <button class="modal-close" id="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
