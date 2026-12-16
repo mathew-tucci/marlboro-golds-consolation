@@ -1,4 +1,7 @@
 (() => {
+  const LEAGUE_ID = "1312144442206982144";
+  const WEEKS = [15, 16, 17];
+
   const CONSOLATION_SEEDS = [
     { seed: 1, rosterId: 6, fallbackName: "spiritsfromomart" },
     { seed: 2, rosterId: 2, fallbackName: "Berkosblow" },
@@ -8,12 +11,20 @@
     { seed: 6, rosterId: 9, fallbackName: "KroKroPuffs" },
   ];
 
+  const ESPN_TO_SLEEPER_TEAM = {
+    WSH: "WAS",
+    JAC: "JAX",
+    LA: "LAR",
+  };
+
   const STARTER_SLOTS_DEFAULT = ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX", "DEF"];
   const AUTO_REFRESH_MS = 30000;
+  const PROJ_CACHE_MS = 10 * 60 * 1000; // 10 min
 
   const state = {
     liveData: null,
     players: {},
+    projCache: { ts: 0, season: null, data: {} },
     teamsByRoster: {},
     mode: "live", // "live" | "sim"
     simWinners: {
@@ -40,7 +51,6 @@
     return Number(val).toFixed(2);
   }
 
-  // Abramowitz & Stegun approximation for erf(x)
   function erf(x) {
     const sign = x >= 0 ? 1 : -1;
     const ax = Math.abs(x);
@@ -66,13 +76,196 @@
       .join("");
   }
 
+  function avatarUrl(avatar) {
+    if (!avatar) return null;
+    if (avatar.startsWith("http://") || avatar.startsWith("https://")) return avatar;
+    return `https://sleepercdn.com/avatars/thumbs/${avatar}`;
+  }
+
   function avatarHtml(team) {
     if (!team) return `<div class="avatar">?</div>`;
-    if (team.avatar) {
-      const url = `https://sleepercdn.com/avatars/thumbs/${esc(team.avatar)}`;
-      return `<div class="avatar"><img src="${url}" alt="" onerror="this.remove(); this.parentElement.textContent='${esc(initials(team.name))}'" /></div>`;
+    const url = avatarUrl(team.avatar);
+    if (url) {
+      return `<div class="avatar"><img src="${esc(url)}" alt="" onerror="this.remove(); this.parentElement.textContent='${esc(initials(team.name))}'" /></div>`;
     }
     return `<div class="avatar">${esc(initials(team.name))}</div>`;
+  }
+
+  async function fetchJson(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
+    return resp.json();
+  }
+
+  // --- Client-Side Sleeper & ESPN Data Fetching ---
+  async function loadProjections(season, force = false) {
+    const now = Date.now();
+    if (
+      !force &&
+      state.projCache.season === season &&
+      Object.keys(state.projCache.data).length > 0 &&
+      now - state.projCache.ts < PROJ_CACHE_MS
+    ) {
+      return state.projCache.data;
+    }
+
+    const posQ = ["QB", "RB", "WR", "TE", "K", "DEF"].map((p) => `position[]=${p}`).join("&");
+    const out = {};
+    await Promise.all(
+      WEEKS.map(async (w) => {
+        try {
+          const rows = await fetchJson(
+            `https://api.sleeper.com/projections/nfl/${season}/${w}?season_type=regular&${posQ}`
+          );
+          const wmap = {};
+          for (const row of rows || []) {
+            if (row && row.player_id) {
+              wmap[row.player_id] = row.stats || {};
+            }
+          }
+          out[String(w)] = wmap;
+        } catch (_) {
+          out[String(w)] = state.projCache.data[String(w)] || {};
+        }
+      })
+    );
+
+    state.projCache = { ts: now, season, data: out };
+    return out;
+  }
+
+  function parseClockSeconds(clockStr) {
+    try {
+      const parts = String(clockStr || "0:00").split(":");
+      return Number(parts[0] || 0) * 60 + Number(parts[1] || 0);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  async function loadEspnGameStates(week) {
+    const states = {};
+    try {
+      const data = await fetchJson(
+        `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?week=${week}&seasontype=2`
+      );
+      for (const ev of data.events || []) {
+        const comp = (ev.competitions || [])[0];
+        if (!comp) continue;
+        const st = comp.status || {};
+        const stType = st.type || {};
+        const stateCode = stType.state || "pre";
+        const detail = stType.shortDetail || "";
+        const period = Number(st.period || 0);
+        const clockSec = parseClockSeconds(st.displayClock);
+
+        let remFrac = 1.0;
+        if (stateCode === "pre") {
+          remFrac = 1.0;
+        } else if (stateCode === "post") {
+          remFrac = 0.0;
+        } else if (period >= 5) {
+          remFrac = 0.04;
+        } else {
+          const remSec = Math.max(0, (4 - period) * 900 + clockSec);
+          remFrac = Math.max(0.03, Math.min(1.0, remSec / 3600));
+        }
+
+        for (const c of comp.competitors || []) {
+          const rawAbbr = (c.team || {}).abbreviation || "";
+          const abbr = ESPN_TO_SLEEPER_TEAM[rawAbbr] || rawAbbr;
+          if (abbr) {
+            states[abbr] = { state: stateCode, rem_frac: remFrac, detail };
+          }
+        }
+      }
+    } catch (_) {
+      // Non-fatal fallback
+    }
+    return states;
+  }
+
+  function scorePlayerProjection(stats, scoring) {
+    if (!stats || !scoring) return 0;
+    let total = 0;
+    for (const [k, weight] of Object.entries(scoring)) {
+      if (stats[k] !== undefined && stats[k] !== null) {
+        const v = Number(stats[k]) * Number(weight);
+        if (!Number.isNaN(v)) total += v;
+      }
+    }
+    return Math.round(total * 100) / 100;
+  }
+
+  function buildWeekProjections(matchupsByWeek, projByWeek, scoring, nflWeek, lastScoredLeg, seasonType, espnStates) {
+    const out = {};
+    for (const w of WEEKS) {
+      const wStr = String(w);
+      const wMatchups = matchupsByWeek[wStr] || [];
+      const wProj = projByWeek[wStr] || {};
+      const isFinalWeek = seasonType === "post" || nflWeek > w || w <= lastScoredLeg;
+      const isCurrentWeek = !isFinalWeek && w === nflWeek;
+
+      const rosterProj = {};
+      for (const m of wMatchups) {
+        const rid = String(m.roster_id);
+        const starters = m.starters || [];
+        const startersPts = m.starters_points || [];
+
+        const preList = [];
+        const liveList = [];
+        const stateList = [];
+        let remVar = 0;
+
+        for (let idx = 0; idx < starters.length; idx++) {
+          const pid = starters[idx];
+          const actual = Number(startersPts[idx] ?? 0);
+          const pre = !pid || pid === "0" ? 0 : scorePlayerProjection(wProj[pid], scoring);
+
+          const pInfo = state.players[pid] || {};
+          const nflTeam = pInfo.pos === "DEF" ? pid : pInfo.team || "";
+
+          let gState = "pre";
+          let remFrac = 1.0;
+          let gDetail = "";
+
+          if (isFinalWeek) {
+            gState = "post";
+            remFrac = 0.0;
+            gDetail = "Final";
+          } else if (isCurrentWeek && nflTeam && espnStates[nflTeam]) {
+            const gs = espnStates[nflTeam];
+            gState = gs.state;
+            remFrac = gs.rem_frac;
+            gDetail = gs.detail;
+          }
+
+          const liveP = Math.round((actual + pre * remFrac) * 100) / 100;
+          const sigmaFull = pid && pid !== "0" && pre > 0 ? 0.55 * Math.max(pre, 5.0) : 0;
+          remVar += sigmaFull * sigmaFull * remFrac;
+
+          preList.push(pre);
+          liveList.push(liveP);
+          stateList.push({ state: gState, rem_frac: remFrac, detail: gDetail });
+        }
+
+        const baseActual = Number(m.custom_points ?? m.points ?? 0);
+        const liveTotal = isFinalWeek
+          ? Math.round(baseActual * 100) / 100
+          : Math.round(liveList.reduce((a, b) => a + b, 0) * 100) / 100;
+
+        rosterProj[rid] = {
+          pre_total: Math.round(preList.reduce((a, b) => a + b, 0) * 100) / 100,
+          live_total: liveTotal,
+          pre_starters: preList,
+          live_starters: liveList,
+          game_states: stateList,
+          rem_var: Math.round(remVar * 100) / 100,
+        };
+      }
+      out[wStr] = rosterProj;
+    }
+    return out;
   }
 
   // --- Data Normalization ---
@@ -166,7 +359,6 @@
     return { probA: pA, probB: 100 - pA, liveProjA, liveProjB };
   }
 
-  // Determine winner (SAFE) and loser (ADVANCES) for a matchup
   function evaluateMatchup(matchKey, week, teamA, teamB) {
     const weekStatus = getWeekStatus(week);
     const scoreA = teamA ? getScore(week, teamA.rosterId) : null;
@@ -211,7 +403,6 @@
         loser = teamA.seed < teamB.seed ? teamB : teamA;
       }
     } else if (weekStatus === "live" && winProb) {
-      // While live, project winner based on live-adjusted projected finish
       if (winProb.liveProjA !== winProb.liveProjB) {
         winner = winProb.liveProjA > winProb.liveProjB ? teamA : teamB;
         loser = winProb.liveProjA > winProb.liveProjB ? teamB : teamA;
@@ -228,12 +419,12 @@
 
   function computeBracket() {
     const T = state.teamsByRoster;
-    const s1 = T[6]; // spiritsfromomart
-    const s2 = T[2]; // Berkosblow
-    const s3 = T[3]; // FC Bofa
-    const s4 = T[1]; // Epsteins Excursions
-    const s5 = T[5]; // Master Beatty
-    const s6 = T[9]; // KroKroPuffs
+    const s1 = T[6];
+    const s2 = T[2];
+    const s3 = T[3];
+    const s4 = T[1];
+    const s5 = T[5];
+    const s6 = T[9];
 
     const r1m1 = evaluateMatchup("r1m1", 15, s1, s4);
     const r1m2 = evaluateMatchup("r1m2", 15, s2, s3);
@@ -721,15 +912,16 @@
     document.getElementById("modal-backdrop").classList.add("hidden");
   }
 
-  // --- Data Fetching ---
+  // --- Data Loading ---
   async function loadPlayers() {
     try {
-      const resp = await fetch("/api/players");
-      if (resp.ok) {
-        state.players = await resp.json();
-      }
+      state.players = await fetchJson("./players.json");
     } catch (_) {
-      // Non-fatal
+      try {
+        state.players = await fetchJson("/api/players");
+      } catch (__) {
+        // Non-fatal
+      }
     }
   }
 
@@ -738,12 +930,48 @@
     const errEl = document.getElementById("error-banner");
     icon.classList.add("spin");
     try {
-      const url = force ? "/api/live?force=1" : "/api/live";
-      const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      state.liveData = data;
-      state.teamsByRoster = buildTeamsMap(data);
+      const [nflState, league, users, rosters, m15, m16, m17] = await Promise.all([
+        fetchJson("https://api.sleeper.app/v1/state/nfl"),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/users`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/rosters`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/15`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/16`),
+        fetchJson(`https://api.sleeper.app/v1/league/${LEAGUE_ID}/matchups/17`),
+      ]);
+
+      const season = String(league.season || nflState.season || "2026");
+      const nflWeek = Number(nflState.week || 15);
+      const lastScoredLeg = Number((league.settings || {}).last_scored_leg || 0);
+      const seasonType = nflState.season_type || "regular";
+      const matchups = { "15": m15, "16": m16, "17": m17 };
+
+      const [projByWeek, espnStates] = await Promise.all([
+        loadProjections(season, force),
+        loadEspnGameStates(nflWeek),
+      ]);
+
+      const projections = buildWeekProjections(
+        matchups,
+        projByWeek,
+        league.scoring_settings || {},
+        nflWeek,
+        lastScoredLeg,
+        seasonType,
+        espnStates
+      );
+
+      state.liveData = {
+        league_id: LEAGUE_ID,
+        fetched_at: Date.now(),
+        nfl_state: nflState,
+        league,
+        users,
+        rosters,
+        matchups,
+        projections,
+      };
+      state.teamsByRoster = buildTeamsMap(state.liveData);
       errEl.classList.add("hidden");
       renderAll();
     } catch (err) {
@@ -769,7 +997,7 @@
     renderAll();
   }
 
-  function init() {
+  async function init() {
     document.getElementById("btn-refresh").addEventListener("click", () => fetchLive(true));
     document.getElementById("btn-mode-live").addEventListener("click", () => setMode("live"));
     document.getElementById("btn-mode-sim").addEventListener("click", () => setMode("sim"));
@@ -793,8 +1021,8 @@
       if (e.key === "Escape") closeModal();
     });
 
-    loadPlayers();
-    fetchLive(false);
+    await loadPlayers();
+    await fetchLive(false);
     state.refreshTimer = setInterval(() => fetchLive(false), AUTO_REFRESH_MS);
   }
 
